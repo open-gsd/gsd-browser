@@ -79,6 +79,17 @@ cargo install --path cli
 
 ### Codex Plugin
 
+For npm releases that include the portable plugin, add this entry to `plugins` in `.agents/plugins/marketplace.json`.
+
+```json
+{
+  "name": "gsd-browser",
+  "source": { "source": "npm", "package": "@opengsd/gsd-browser" },
+  "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+  "category": "Developer Tools"
+}
+```
+
 Install the CLI and register the Codex Plugin in one pass:
 
 ```bash

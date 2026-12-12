@@ -27,6 +27,7 @@
   },
   "scripts": {
     "build": "node scripts/build-package.js",
+    "prepack": "node scripts/prepare-release.js",
     "postinstall": "node scripts/postinstall.js",
     "prepublishOnly": "npm test && npm run build",
     "smoke": "node bin/gsd-browser --version",
@@ -51,7 +52,12 @@
   },
   "files": [
     "bin/",
+    "docs/AGENT-BEST-PRACTICES.md",
+    "docs/mcp.md",
     "scripts/",
+    "skills/",
+    "plugin.json",
+    "mcp.json",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",
