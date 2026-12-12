@@ -98,6 +98,24 @@ function testLauncherExecutesNativeBinary() {
   }
 }
 
+function testLauncherPrefersBundledBinary() {
+  if (process.platform === "win32") return;
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gsd-browser-npm-bundled-"));
+  try {
+    const launcherPath = copyLauncher(tempDir);
+    const bin = path.dirname(launcherPath);
+    const bundled = path.join(bin, "native", `${process.platform}-${process.arch}`);
+    fs.mkdirSync(path.dirname(bundled));
+    fs.writeFileSync(bundled, '#!/bin/sh\necho "bundled:$*"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "gsd-browser-bin"), '#!/bin/sh\necho legacy\n', { mode: 0o755 });
+    const result = runNodeScript(launcherPath, ["--version"]);
+    assert(result.status === 0 && result.stdout.trim() === "bundled:--version", "launcher should prefer the bundled platform binary");
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 assert(pkg.name === "@opengsd/gsd-browser", "package name changed unexpectedly");
 assert(pkg.version === manifestVersion("cli/Cargo.toml"), "npm version must match cli crate");
 assert(pkg.version === manifestVersion("common/Cargo.toml"), "npm version must match common crate");
@@ -135,5 +153,6 @@ for (const asset of [
 
 testMissingNativeBinary();
 testLauncherExecutesNativeBinary();
+testLauncherPrefersBundledBinary();
 
 console.log(`gsd-browser npm test: ${pkg.name}@${pkg.version} package checks passed`);

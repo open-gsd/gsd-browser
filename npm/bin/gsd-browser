@@ -6,7 +6,10 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 
 const binaryName = process.platform === "win32" ? "gsd-browser.exe" : "gsd-browser-bin";
-const binaryPath = path.join(__dirname, binaryName);
+const platform = `${process.platform}-${process.arch}`;
+const bundledName = process.platform === "win32" ? `${platform}.exe` : platform;
+const bundledPath = path.join(__dirname, "native", bundledName);
+const binaryPath = fs.existsSync(bundledPath) ? bundledPath : path.join(__dirname, binaryName);
 
 if (!fs.existsSync(binaryPath)) {
   console.error(
