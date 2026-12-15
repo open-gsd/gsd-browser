@@ -4,7 +4,9 @@
 //! background tokio tasks that consume CDP event streams and push entries
 //! into shared buffers.
 
-use chromiumoxide::cdp::browser_protocol::network::{EventLoadingFailed, EventResponseReceived};
+use chromiumoxide::cdp::browser_protocol::network::{
+    EventLoadingFailed, EventRequestWillBeSent, EventResponseReceived, Headers, RequestId,
+};
 use chromiumoxide::cdp::browser_protocol::page::{
     EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
 };
@@ -170,116 +172,102 @@ pub async fn spawn_exception_listener(page: &Page, buffer: LogBuffer<ConsoleLogE
     });
 }
 
-/// Spawn background tasks that listen for `Network.responseReceived` and
-/// `Network.loadingFailed` events.
+/// Keep only recent IDs and methods, not request payloads or credentials.
+/// A loading failure can follow a response, so both may need the same method.
+#[derive(Default)]
+struct RequestMethods(VecDeque<(RequestId, String)>);
+
+impl RequestMethods {
+    fn record(&mut self, id: RequestId, method: String) {
+        if self.0.len() == MAX_BUFFER_SIZE {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, method));
+    }
+
+    fn resolve(&self, id: &RequestId, headers: Option<&Headers>) -> String {
+        // Redirects reuse the ID. The latest hop can have a different method.
+        self.0
+            .iter()
+            .rev()
+            .find(|(key, _)| key == id)
+            .map(|(_, method)| method.as_str())
+            .or_else(|| headers?.inner().get(":method")?.as_str())
+            .unwrap_or_default()
+            .to_owned()
+    }
+}
+
+/// Correlate requests, responses and loading failures within this page.
 pub async fn spawn_network_listener(
     page: &Page,
     buffer: LogBuffer<NetworkLogEntry>,
     current_recording_seq: Arc<Mutex<u64>>,
 ) {
-    // Listener for successful responses
-    let buffer_resp = buffer.clone();
-    let tagger_resp = current_recording_seq.clone();
-    let mut resp_stream = match page.event_listener::<EventResponseReceived>().await {
-        Ok(s) => s,
+    let mut requests = match page.event_listener::<EventRequestWillBeSent>().await {
+        Ok(stream) => stream,
+        Err(e) => {
+            warn!("spawn_network_listener: failed to create requestWillBeSent listener: {e}");
+            return;
+        }
+    };
+    let mut responses = match page.event_listener::<EventResponseReceived>().await {
+        Ok(stream) => stream,
         Err(e) => {
             warn!("spawn_network_listener: failed to create responseReceived listener: {e}");
             return;
         }
     };
-
-    debug!("spawn_network_listener: responseReceived listener spawned");
-
-    tokio::spawn(async move {
-        while let Some(event) = resp_stream.next().await {
-            let response = &event.response;
-            let status = response.status as u32;
-            let resource_type = format!("{:?}", event.r#type);
-
-            // Try to extract HTTP method from request_headers JSON blob
-            let method = response
-                .request_headers
-                .as_ref()
-                .and_then(|h| {
-                    let val = h.inner();
-                    val.get(":method")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                })
-                .unwrap_or_else(|| "GET".to_string());
-
-            let recording_seq = {
-                // unwrap safe: follows exact LogBuffer precedent (push/snapshot/drain);
-                // critical section is a few instructions, never held across await or in
-                // re-entrant code. Poison would be fatal to the listener task anyway.
-                let s = *tagger_resp.lock().unwrap();
-                if s > 0 {
-                    Some(s)
-                } else {
-                    None
-                }
-            };
-            let entry = NetworkLogEntry {
-                method,
-                url: response.url.clone(),
-                status,
-                resource_type,
-                timestamp: *event.timestamp.inner(),
-                failed: status >= 400,
-                failure_text: String::new(),
-                response_body: String::new(),
-                recording_seq,
-            };
-            buffer_resp.push(entry);
-        }
-        warn!("spawn_network_listener: responseReceived stream closed");
-    });
-
-    // Listener for failed requests
-    let buffer_fail = buffer.clone();
-    let tagger_fail = current_recording_seq.clone();
-    let mut fail_stream = match page.event_listener::<EventLoadingFailed>().await {
-        Ok(s) => s,
+    let mut failures = match page.event_listener::<EventLoadingFailed>().await {
+        Ok(stream) => stream,
         Err(e) => {
             warn!("spawn_network_listener: failed to create loadingFailed listener: {e}");
             return;
         }
     };
 
-    debug!("spawn_network_listener: loadingFailed listener spawned");
-
     tokio::spawn(async move {
-        while let Some(event) = fail_stream.next().await {
-            let resource_type = format!("{:?}", event.r#type);
-
-            let recording_seq = {
-                // unwrap safe: follows exact LogBuffer precedent (push/snapshot/drain);
-                // critical section is a few instructions, never held across await or in
-                // re-entrant code. Poison would be fatal to the listener task anyway.
-                let s = *tagger_fail.lock().unwrap();
-                if s > 0 {
-                    Some(s)
-                } else {
-                    None
+        let mut methods = RequestMethods::default();
+        loop {
+            let mut entry = tokio::select! {
+                // CDP listeners have separate queues. Process queued requests first.
+                biased;
+                Some(event) = requests.next() => {
+                    methods.record(event.request_id.clone(), event.request.method.clone());
+                    continue;
                 }
+                Some(event) = responses.next() => {
+                    let response = &event.response;
+                    NetworkLogEntry {
+                        method: methods.resolve(&event.request_id, response.request_headers.as_ref()),
+                        url: response.url.clone(),
+                        status: response.status as u32,
+                        resource_type: format!("{:?}", event.r#type),
+                        timestamp: *event.timestamp.inner(),
+                        failed: response.status >= 400,
+                        failure_text: String::new(),
+                        response_body: String::new(),
+                        recording_seq: None,
+                    }
+                }
+                Some(event) = failures.next() => NetworkLogEntry {
+                    method: methods.resolve(&event.request_id, None),
+                    url: String::new(), // loadingFailed has no URL.
+                    status: 0,
+                    resource_type: format!("{:?}", event.r#type),
+                    timestamp: *event.timestamp.inner(),
+                    failed: true,
+                    failure_text: event.error_text.clone(),
+                    response_body: String::new(),
+                    recording_seq: None,
+                },
+                else => break,
             };
-            let entry = NetworkLogEntry {
-                method: String::new(),
-                url: String::new(), // loadingFailed doesn't include URL (or requestId in this event shape).
-                // This is a pre-existing CDP limitation. Slices will contain
-                // failureText + resourceType + timestamp + recording_seq for such
-                // entries; url will be empty. See extract_network_slice docs.
-                status: 0,
-                resource_type,
-                timestamp: *event.timestamp.inner(),
-                failed: true,
-                failure_text: event.error_text.clone(),
-                response_body: String::new(),
-                recording_seq,
-            };
-            buffer_fail.push(entry);
+            let seq = *current_recording_seq.lock().unwrap();
+            entry.recording_seq = (seq > 0).then_some(seq);
+            buffer.push(entry);
         }
-        warn!("spawn_network_listener: loadingFailed stream closed");
+        warn!("spawn_network_listener: event streams closed");
     });
 }
 
@@ -325,6 +313,9 @@ pub async fn spawn_dialog_listener(page: &Page, buffer: LogBuffer<DialogLogEntry
         warn!("spawn_dialog_listener: event stream closed");
     });
 }
+
+#[cfg(test)]
+mod network_tests;
 
 #[cfg(test)]
 mod tests {
