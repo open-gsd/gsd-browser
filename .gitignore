@@ -38,3 +38,10 @@ spikes/
 PR_DESCRIPTION.md
 pr-description*.md
 *.pr.md
+
+# Staged npm release contents
+/npm/bin/native/
+/npm/docs/
+/npm/plugin.json
+/npm/scripts/mcp-quickstart.sh
+/npm/skills/

@@ -127,6 +127,9 @@ async function main() {
   const targetName = isWindows ? "gsd-browser.exe" : "gsd-browser-bin";
   const targetPath = path.join(binDir, targetName);
   const launcherPath = path.join(binDir, "gsd-browser");
+  const bundledPath = path.join(binDir, "native", isWindows ? `${key}.exe` : key);
+
+  if (fs.existsSync(bundledPath)) return;
 
   // Check if binary already exists (e.g., bundled in package)
   if (fs.existsSync(targetPath)) {
@@ -190,5 +193,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { downloadFile, ensureDir };
+module.exports = { PLATFORM_MAP, downloadFile, ensureDir };
 

@@ -27,7 +27,7 @@ function parsePackOutput(stdout) {
   }
 }
 
-const result = spawnSync(npmCommand, ["pack", "--dry-run", "--json"], {
+const result = spawnSync(npmCommand, ["pack", "--ignore-scripts", "--dry-run", "--json"], {
   cwd: packageRoot,
   encoding: "utf8",
 });
