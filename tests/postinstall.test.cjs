@@ -1,15 +1,83 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { once } = require('node:events');
 const { describe, test } = require('node:test');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { promisify } = require('node:util');
 
 const { downloadFile, ensureDir } = require('../npm/scripts/postinstall.js');
+const runNode = promisify(execFile);
+
+async function downloadInChild(t, route, expectedOutput) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-browser-download-child-'));
+  const dest = path.join(tempDir, 'bin', 'gsd-browser-bin');
+  const payload = 'hello gsd-browser';
+  const server = http.createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/binary` });
+      return res.end('Redirecting');
+    }
+    if (req.url === '/unavailable') {
+      res.writeHead(503);
+      return res.end('Service unavailable');
+    }
+    res.end(payload);
+  });
+  server.keepAliveTimeout = 30_000;
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}${route}`;
+  const postinstall = require.resolve('../npm/scripts/postinstall.js');
+  const childScript = `
+    const http = require('node:http');
+    const [postinstall, url, dest] = process.argv.slice(1);
+    const { downloadFile } = require(postinstall);
+    const agent = new http.Agent({ keepAlive: true });
+    downloadFile(url, dest, (url, options, callback) => {
+      return http.get(url, { ...options, agent }, callback);
+    }).then(
+      () => console.log('downloaded'),
+      (error) => console.log(error.message),
+    );
+  `;
+
+  try {
+    const { stdout } = await runNode(process.execPath, ['-e', childScript, postinstall, url, dest], {
+      timeout: 3_000,
+    });
+    assert.equal(stdout.trim(), expectedOutput(url));
+  } catch (error) {
+    if (error.killed) {
+      assert.equal(error.stdout.trim(), expectedOutput(url));
+      assert.fail('Download settled but the child did not exit within 3 seconds');
+    }
+    throw error;
+  }
+
+  return { dest, payload };
+}
 
 describe('postinstall', () => {
+  test('downloadFile exits after following a redirect on a keep-alive connection', async (t) => {
+    const { dest, payload } = await downloadInChild(t, '/redirect', () => 'downloaded');
+    assert.equal(fs.readFileSync(dest, 'utf8'), payload);
+  });
+
+  test('downloadFile exits after rejecting a non-200 response on a keep-alive connection', async (t) => {
+    const { dest } = await downloadInChild(t, '/unavailable', (url) => `HTTP 503 downloading ${url}`);
+    assert.ok(!fs.existsSync(dest));
+  });
+
   test('ensureDir creates nested directories recursively', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-browser-ensure-dir-'));
     const nested = path.join(tempDir, 'a', 'b', 'c');

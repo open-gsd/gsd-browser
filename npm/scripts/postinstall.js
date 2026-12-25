@@ -24,9 +24,11 @@ function fetchJSON(url) {
   return new Promise((resolve, reject) => {
     https.get(url, { headers: { "User-Agent": "gsd-browser-npm" } }, (res) => {
       if (res.statusCode === 302 || res.statusCode === 301) {
+        res.resume();
         return fetchJSON(res.headers.location).then(resolve, reject);
       }
       if (res.statusCode !== 200) {
+        res.resume();
         return reject(new Error(`HTTP ${res.statusCode} from ${url}`));
       }
       let data = "";
@@ -44,9 +46,11 @@ function downloadFile(url, dest, get = https.get) {
     let handleRequestError = reject;
     get(url, { headers: { "User-Agent": "gsd-browser-npm" } }, (res) => {
       if (res.statusCode === 302 || res.statusCode === 301) {
+        res.resume();
         return downloadFile(res.headers.location, dest, get).then(resolve, reject);
       }
       if (res.statusCode !== 200) {
+        res.resume();
         return reject(new Error(`HTTP ${res.statusCode} downloading ${url}`));
       }
 
