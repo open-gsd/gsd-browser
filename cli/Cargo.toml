@@ -20,6 +20,8 @@ gsd-browser-common = { path = "../common" }
 clap = { workspace = true }
 chrono = { workspace = true }
 chromiumoxide = { workspace = true }
+# Enable certificate-validated wss:// for chromiumoxide's CDP transport.
+async-tungstenite = { version = "0.32", default-features = false, features = ["tokio-rustls-webpki-roots"] }
 rustenium = { workspace = true, optional = true }
 rustenium_macros = { package = "rustenium-macros", version = "1.0", optional = true }
 dirs = { workspace = true }
