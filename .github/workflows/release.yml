@@ -61,7 +61,7 @@ jobs:
             tag="v${version}"
 
             if git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/${tag}" >/dev/null; then
-              echo "::error::Auto tag '${tag}' already exists. Pass an explicit tag if you meant to rebuild an existing release."
+              echo "::error::Auto tag '${tag}' already exists. Re-run the failed jobs of the run that built it, or release a new version."
               exit 1
             fi
 
