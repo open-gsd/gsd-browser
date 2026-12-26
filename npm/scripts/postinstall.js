@@ -26,6 +26,14 @@ function sha256File(file) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
+function hasSha256(file, sha256) {
+  try {
+    return sha256File(file) === sha256;
+  } catch (_) {
+    return false;
+  }
+}
+
 // checksums.json is written by the release from the files it built.
 function expectedSha256(binaryName) {
   const { version } = require("../package.json");
@@ -150,9 +158,20 @@ async function main() {
   try {
     const sha256 = expectedSha256(binaryName);
 
-    if (fs.existsSync(targetPath) && sha256File(targetPath) === sha256) {
+    if (hasSha256(targetPath, sha256)) {
+      if (!isWindows) {
+        fs.chmodSync(targetPath, 0o755);
+      }
       console.log(`gsd-browser: binary already present at ${targetPath}`);
     } else {
+      try {
+        fs.rmSync(targetPath, { force: true });
+      } catch (e) {
+        throw new Error(
+          `${targetPath} is an old program, not the file of version ${version}, ` +
+          `and it could not be removed (${e.code}). Remove it and install again.`
+        );
+      }
       console.log(`gsd-browser: downloading ${binaryName} v${version}...`);
       await downloadFile(url, tempPath);
       if (sha256File(tempPath) !== sha256) {
@@ -160,23 +179,22 @@ async function main() {
           `The downloaded ${binaryName} does not match version ${version} of this package. It was removed.`
         );
       }
+      if (!isWindows) {
+        fs.chmodSync(tempPath, 0o755);
+      }
       fs.renameSync(tempPath, targetPath);
       console.log(`gsd-browser: installed ${binaryName} (${version}) to ${targetPath}`);
     }
 
-    if (!isWindows) {
-      fs.chmodSync(targetPath, 0o755);
-    }
     if (fs.existsSync(launcherPath)) {
       fs.chmodSync(launcherPath, 0o755);
     }
   } catch (e) {
-    for (const file of [tempPath, targetPath]) {
-      try {
-        fs.rmSync(file, { force: true });
-      } catch (_) {
-        // report the first error, not the cleanup
-      }
+    // Only this install's own file: another install may have placed the program.
+    try {
+      fs.rmSync(tempPath, { force: true });
+    } catch (_) {
+      // report the first error, not the cleanup
     }
     console.error(
       `gsd-browser: failed to download binary.\n` +

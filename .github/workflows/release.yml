@@ -49,7 +49,7 @@ jobs:
       - name: Resolve release tag
         id: release_ref
         env:
-          RAW_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          RAW_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
           VERSION_BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.version_bump || 'patch' }}
           RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
           GITHUB_TOKEN: ${{ github.token }}

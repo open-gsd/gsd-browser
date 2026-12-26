@@ -52,15 +52,21 @@ function unpackedPackage(t, checksums) {
 }
 
 // Runs the real postinstall script. Its https requests reach a local server.
-async function install(t, { checksums = hashesFor(RIGHT_FILE), respond, existing, online = true }) {
-  const root = unpackedPackage(t, checksums);
+async function install(t, {
+  checksums = hashesFor(RIGHT_FILE),
+  root = unpackedPackage(t, checksums),
+  respond,
+  existing,
+  online = true,
+  readOnly = false,
+}) {
   const target = path.join(root, 'bin', HOST_BINARY);
   if (existing) fs.writeFileSync(target, existing);
 
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push(`https://${req.headers['x-test-host']}${req.url}`);
-    respond(req, res);
+    respond(req, res, target);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -72,7 +78,7 @@ async function install(t, { checksums = hashesFor(RIGHT_FILE), respond, existing
   if (online) t.after(stop);
   else await stop();
 
-  const preload = path.join(root, 'local-server.cjs');
+  const preload = path.join(root, `local-server-${port}.cjs`);
   fs.writeFileSync(preload, `
     const http = require('node:http');
     require('node:https').get = (url, options, callback) => {
@@ -84,7 +90,9 @@ async function install(t, { checksums = hashesFor(RIGHT_FILE), respond, existing
       );
     };
   `);
+  if (readOnly) fs.chmodSync(path.join(root, 'bin'), 0o555);
   const result = await run(process.execPath, ['-r', preload, path.join(root, 'scripts', 'postinstall.js')]);
+  if (readOnly) fs.chmodSync(path.join(root, 'bin'), 0o755);
   return { ...result, requests, target, binFiles: fs.readdirSync(path.join(root, 'bin')).sort() };
 }
 
@@ -194,6 +202,66 @@ describe('npm install', () => {
     const replaced = await install(t, { respond, existing: 'something else' });
     assert.equal(replaced.status, 0, replaced.output);
     assert.deepEqual(fs.readFileSync(replaced.target), RIGHT_FILE);
+  });
+
+  test('removes an old program before the download starts', async (t) => {
+    const present = [];
+    const result = await install(t, {
+      existing: 'old program',
+      respond: (req, res, target) => {
+        present.push(fs.existsSync(target));
+        res.end('changed');
+      },
+    });
+    assert.deepEqual(present, [false]);
+    assertNothingInstalled(result);
+  });
+
+  test('stops and names an old program that cannot be removed', {
+    skip: process.platform === 'win32' || process.getuid() === 0,
+  }, async (t) => {
+    const result = await install(t, {
+      existing: 'old program',
+      readOnly: true,
+      respond: (req, res) => res.end(RIGHT_FILE),
+    });
+    assert.equal(result.status, 1, result.output);
+    assert.deepEqual(result.requests, []);
+    assert.match(result.output, /old program/);
+    assert.ok(result.output.includes(path.join('bin', HOST_BINARY)), result.output);
+  });
+
+  test('a failed install leaves the program of another install in place', async (t) => {
+    const root = unpackedPackage(t, hashesFor(RIGHT_FILE));
+    let firstDone;
+    const afterFirst = new Promise((resolve) => { firstDone = resolve; });
+    let secondAsked;
+    const bothStarted = new Promise((resolve) => { secondAsked = resolve; });
+
+    const first = install(t, {
+      root,
+      respond: async (req, res) => {
+        await bothStarted;
+        res.end(RIGHT_FILE);
+      },
+    });
+    const second = install(t, {
+      root,
+      respond: async (req, res) => {
+        secondAsked();
+        await afterFirst;
+        res.end('changed');
+      },
+    });
+
+    const good = await first;
+    firstDone();
+    assert.equal(good.status, 0, good.output);
+    const bad = await second;
+    assert.equal(bad.status, 1, bad.output);
+    assert.deepEqual(bad.binFiles, ['gsd-browser', HOST_BINARY].sort());
+    assert.deepEqual(fs.readFileSync(good.target), RIGHT_FILE);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(good.target).mode & 0o777, 0o755);
   });
 
   test('uses the proxy that Node is told to use', {

@@ -406,8 +406,9 @@ jobs:
     name: Record release file hashes
     needs:
       - release-input
+      - build-release-assets
       - create-github-release
-    if: ${{ always() && needs.release-input.result == 'success' && needs.release-input.outputs.dry_run_preview != 'true' && (needs.create-github-release.result == 'success' || needs.create-github-release.result == 'skipped') }}
+    if: ${{ always() && needs.release-input.result == 'success' && needs.release-input.outputs.dry_run_preview != 'true' && (needs.build-release-assets.result == 'success' || needs.build-release-assets.result == 'skipped') && (needs.create-github-release.result == 'success' || needs.create-github-release.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -700,6 +701,8 @@ jobs:
   prerelease-verify:
     name: Verify @${{ needs.prerelease-publish.outputs.channel }} package
     needs: prerelease-publish
+    # always(): jobs further up can be skipped on purpose.
+    if: ${{ always() && needs.prerelease-publish.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Install Node.js
@@ -872,7 +875,8 @@ jobs:
     needs:
       - release-input
       - prod-release
-    if: ${{ inputs.channel == 'latest' && !inputs.dry_run && needs.prod-release.result == 'success' }}
+    # always(): jobs further up can be skipped on purpose.
+    if: ${{ always() && inputs.channel == 'latest' && !inputs.dry_run && needs.prod-release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
