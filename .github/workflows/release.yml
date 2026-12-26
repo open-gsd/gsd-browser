@@ -300,6 +300,8 @@ jobs:
         with:
           tag_name: ${{ needs.release_input.outputs.tag_name }}
           generate_release_notes: true
+          # A released file never changes: the npm package carries its hash.
+          overwrite_files: false
           files: |
             artifacts/gsd-browser-darwin-arm64/gsd-browser-darwin-arm64
             artifacts/gsd-browser-darwin-x64/gsd-browser-darwin-x64

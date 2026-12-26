@@ -392,6 +392,8 @@ jobs:
           tag_name: ${{ needs.release-input.outputs.tag_name }}
           generate_release_notes: true
           prerelease: true
+          # A released file never changes: the npm package carries its hash.
+          overwrite_files: false
           files: |
             artifacts/gsd-browser-darwin-arm64/gsd-browser-darwin-arm64
             artifacts/gsd-browser-darwin-x64/gsd-browser-darwin-x64
@@ -435,8 +437,8 @@ jobs:
         run: |
           if ! compgen -G "built-files/gsd-browser-*" >/dev/null; then
             if [ "${DRY_RUN}" = "true" ]; then
-              echo "::notice::No files were built in this run; the dry run packs the hashes of the files on the release page."
-              gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'gsd-browser-*' --dir built-files
+              echo "::notice::No files were built in this run; the dry run packs no hashes."
+              exit 0
             elif [ -n "$(npm view "@opengsd/gsd-browser@${VERSION}" version 2>/dev/null || true)" ]; then
               echo "::notice::Version ${VERSION} is already on npm; no package is published."
               exit 0
@@ -448,7 +450,10 @@ jobs:
 
           node npm/scripts/checksums.js write built-files
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'gsd-browser-*' --dir release-files
-          node npm/scripts/checksums.js verify release-files
+          if ! node npm/scripts/checksums.js verify release-files; then
+            echo "::error::The release page of ${RELEASE_TAG} does not have the files built in this run. Re-run the failed jobs of the run that built them, or release a new version."
+            exit 1
+          fi
           echo "checksums=$(jq -c . npm/checksums.json)" >> "$GITHUB_OUTPUT"
 
   prerelease-publish:
