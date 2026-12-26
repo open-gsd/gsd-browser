@@ -38,3 +38,6 @@ spikes/
 PR_DESCRIPTION.md
 pr-description*.md
 *.pr.md
+
+# Written by the release
+npm/checksums.json

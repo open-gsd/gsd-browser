@@ -73,6 +73,9 @@ jobs:
       - name: Test npm package
         run: npm --prefix npm test
 
+      - name: Test npm install and release hashes
+        run: node --test tests/postinstall.test.cjs tests/npm-checksums.test.cjs
+
       - name: Build npm package
         run: npm --prefix npm run build
 

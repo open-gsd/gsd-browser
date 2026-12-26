@@ -118,7 +118,7 @@ jobs:
             tag="v${version}"
 
             if git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/${tag}" >/dev/null; then
-              echo "::error::Auto tag '${tag}' already exists. Pass an explicit tag if you meant to rebuild an existing release."
+              echo "::error::Auto tag '${tag}' already exists. Re-run the failed jobs of the run that built it, or release a new version."
               exit 1
             fi
 
@@ -392,6 +392,8 @@ jobs:
           tag_name: ${{ needs.release-input.outputs.tag_name }}
           generate_release_notes: true
           prerelease: true
+          # A released file never changes: the npm package carries its hash.
+          overwrite_files: false
           files: |
             artifacts/gsd-browser-darwin-arm64/gsd-browser-darwin-arm64
             artifacts/gsd-browser-darwin-x64/gsd-browser-darwin-x64
@@ -400,12 +402,67 @@ jobs:
             artifacts/gsd-browser-windows-arm64.exe/gsd-browser-windows-arm64.exe
             artifacts/gsd-browser-windows-x64.exe/gsd-browser-windows-x64.exe
 
+  release-checksums:
+    name: Record release file hashes
+    needs:
+      - release-input
+      - build-release-assets
+      - create-github-release
+    if: ${{ always() && needs.release-input.result == 'success' && needs.release-input.outputs.dry_run_preview != 'true' && (needs.build-release-assets.result == 'success' || needs.build-release-assets.result == 'skipped') && (needs.create-github-release.result == 'success' || needs.create-github-release.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      checksums: ${{ steps.checksums.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-input.outputs.checkout_ref }}
+
+      # Artifacts belong to the run, so this also finds the files that release.yml
+      # built when it calls this workflow.
+      - name: Download the files built in this run
+        uses: actions/download-artifact@v4
+        with:
+          pattern: gsd-browser-*
+          path: built-files
+          merge-multiple: true
+
+      - name: Record hashes and compare the release page
+        id: checksums
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-input.outputs.tag_name }}
+          VERSION: ${{ needs.release-input.outputs.version }}
+        run: |
+          if ! compgen -G "built-files/gsd-browser-*" >/dev/null; then
+            if [ "${DRY_RUN}" = "true" ]; then
+              echo "::notice::No files were built in this run; the dry run packs no hashes."
+              exit 0
+            elif [ -n "$(npm view "@opengsd/gsd-browser@${VERSION}" version 2>/dev/null || true)" ]; then
+              echo "::notice::Version ${VERSION} is already on npm; no package is published."
+              exit 0
+            else
+              echo "::error::No files were built in this run. Re-run the failed jobs of the run that built ${RELEASE_TAG}, or release a new version."
+              exit 1
+            fi
+          fi
+
+          node npm/scripts/checksums.js write built-files
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'gsd-browser-*' --dir release-files
+          if ! node npm/scripts/checksums.js verify release-files; then
+            echo "::error::The release page of ${RELEASE_TAG} does not have the files built in this run. Re-run the failed jobs of the run that built them, or release a new version."
+            exit 1
+          fi
+          echo "checksums=$(jq -c . npm/checksums.json)" >> "$GITHUB_OUTPUT"
+
   prerelease-publish:
     name: Publish @${{ inputs.channel == 'latest' && 'dev' || inputs.channel }}
     needs:
       - release-input
-      - create-github-release
-    if: ${{ always() && needs.release-input.result == 'success' && needs.release-input.outputs.dry_run_preview != 'true' && !(inputs.channel == 'latest' && inputs.publish_auth == 'trusted' && !inputs.dry_run) && (needs.create-github-release.result == 'success' || needs.create-github-release.result == 'skipped') }}
+      - release-checksums
+    if: ${{ always() && needs.release-checksums.result == 'success' && !(inputs.channel == 'latest' && inputs.publish_auth == 'trusted' && !inputs.dry_run) }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ needs.release-input.outputs.version }}
@@ -479,6 +536,12 @@ jobs:
             fi
           done
 
+      - name: Add release file hashes to the package
+        if: needs.release-checksums.outputs.checksums != ''
+        env:
+          CHECKSUMS: ${{ needs.release-checksums.outputs.checksums }}
+        run: printf '%s\n' "$CHECKSUMS" > npm/checksums.json
+
       - name: Test npm package
         run: npm --prefix npm test
 
@@ -495,6 +558,8 @@ jobs:
         working-directory: npm
         env:
           CHANNEL: ${{ steps.channel.outputs.channel }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-input.outputs.tag_name }}
           NODE_AUTH_TOKEN: ${{ inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}
           PUBLISH_AUTH: ${{ inputs.publish_auth }}
           REPAIR_NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -537,6 +602,9 @@ jobs:
             exit 1
           fi
 
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'gsd-browser-*' --dir "$RUNNER_TEMP/release-files"
+          node scripts/checksums.js verify "$RUNNER_TEMP/release-files"
+
           if OUTPUT=$(npm publish --access public --provenance --tag "${CHANNEL}" 2>&1); then
             echo "$OUTPUT"
           else
@@ -559,8 +627,8 @@ jobs:
     name: Check trusted @latest package
     needs:
       - release-input
-      - create-github-release
-    if: ${{ always() && inputs.channel == 'latest' && inputs.publish_auth == 'trusted' && !inputs.dry_run && needs.release-input.result == 'success' && needs.release-input.outputs.dry_run_preview != 'true' && (needs.create-github-release.result == 'success' || needs.create-github-release.result == 'skipped') }}
+      - release-checksums
+    if: ${{ always() && inputs.channel == 'latest' && inputs.publish_auth == 'trusted' && !inputs.dry_run && needs.release-checksums.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -614,6 +682,12 @@ jobs:
             fi
           done
 
+      - name: Add release file hashes to the package
+        if: needs.release-checksums.outputs.checksums != ''
+        env:
+          CHECKSUMS: ${{ needs.release-checksums.outputs.checksums }}
+        run: printf '%s\n' "$CHECKSUMS" > npm/checksums.json
+
       - name: Test npm package
         run: npm --prefix npm test
 
@@ -627,6 +701,8 @@ jobs:
   prerelease-verify:
     name: Verify @${{ needs.prerelease-publish.outputs.channel }} package
     needs: prerelease-publish
+    # always(): jobs further up can be skipped on purpose.
+    if: ${{ always() && needs.prerelease-publish.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Install Node.js
@@ -644,6 +720,16 @@ jobs:
           PUBLISH_VERSION: ${{ needs.prerelease-publish.outputs.version }}
           CHANNEL: ${{ needs.prerelease-publish.outputs.channel }}
         run: |
+          # npm can need several minutes to show a new version; wait up to 15.
+          for attempt in $(seq 1 90); do
+            VISIBLE=$(npm view "@opengsd/gsd-browser@${PUBLISH_VERSION}" version 2>/dev/null || true)
+            if [ "${VISIBLE}" = "${PUBLISH_VERSION}" ]; then
+              break
+            fi
+            echo "Waiting for npm to show ${PUBLISH_VERSION} (${attempt}/90)."
+            sleep 10
+          done
+
           for attempt in 1 2 3 4 5 6; do
             if npm install -g "@opengsd/gsd-browser@${PUBLISH_VERSION}"; then
               exit 0
@@ -684,6 +770,7 @@ jobs:
     needs:
       - prerelease-verify
       - prod-release-plan
+      - release-checksums
       - release-input
       - trusted-latest-check
     runs-on: ubuntu-latest
@@ -707,6 +794,9 @@ jobs:
         if: inputs.publish_auth == 'trusted'
         working-directory: npm
         env:
+          CHECKSUMS: ${{ needs.release-checksums.outputs.checksums }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-input.outputs.tag_name }}
           VERSION: ${{ needs.prod-release-plan.outputs.version }}
         run: |
           TAGGED=$(npm view "@opengsd/gsd-browser" "dist-tags.latest" 2>/dev/null || true)
@@ -722,16 +812,21 @@ jobs:
             exit 1
           fi
 
+          printf '%s\n' "$CHECKSUMS" > checksums.json
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'gsd-browser-*' --dir "$RUNNER_TEMP/release-files"
+          node scripts/checksums.js verify "$RUNNER_TEMP/release-files"
+
           unset NODE_AUTH_TOKEN
           npm config delete //registry.npmjs.org/:_authToken || true
           npm publish --access public --provenance --tag latest
-          for ATTEMPT in $(seq 1 24); do
+          # npm can need several minutes to show a new version; wait up to 15.
+          for ATTEMPT in $(seq 1 90); do
             TAGGED=$(npm view "@opengsd/gsd-browser" "dist-tags.latest" 2>/dev/null || true)
             if [ "${TAGGED}" = "${VERSION}" ]; then
               break
             fi
-            echo "Waiting for npm @latest propagation (${ATTEMPT}/24): currently '${TAGGED:-<unset>}'."
-            sleep 5
+            echo "Waiting for npm @latest propagation (${ATTEMPT}/90): currently '${TAGGED:-<unset>}'."
+            sleep 10
           done
           if [ "${TAGGED}" != "${VERSION}" ]; then
             echo "::error::@latest points to '${TAGGED:-<unset>}' not ${VERSION} after trusted publish."
@@ -780,7 +875,8 @@ jobs:
     needs:
       - release-input
       - prod-release
-    if: ${{ inputs.channel == 'latest' && !inputs.dry_run && needs.prod-release.result == 'success' }}
+    # always(): jobs further up can be skipped on purpose.
+    if: ${{ always() && inputs.channel == 'latest' && !inputs.dry_run && needs.prod-release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

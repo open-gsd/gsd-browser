@@ -4,8 +4,10 @@
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
+const { createHash } = require("crypto");
 
 const REPO = "open-gsd/gsd-browser";
+const MAX_REDIRECTS = 10;
 
 const PLATFORM_MAP = {
   "darwin-arm64": "gsd-browser-darwin-arm64",
@@ -20,34 +22,55 @@ function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
-function fetchJSON(url) {
-  return new Promise((resolve, reject) => {
-    https.get(url, { headers: { "User-Agent": "gsd-browser-npm" } }, (res) => {
-      if (res.statusCode === 302 || res.statusCode === 301) {
-        res.resume();
-        return fetchJSON(res.headers.location).then(resolve, reject);
-      }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`HTTP ${res.statusCode} from ${url}`));
-      }
-      let data = "";
-      res.on("data", (chunk) => (data += chunk));
-      res.on("end", () => {
-        try { resolve(JSON.parse(data)); }
-        catch (e) { reject(e); }
-      });
-    }).on("error", reject);
-  });
+function sha256File(file) {
+  return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-function downloadFile(url, dest, get = https.get) {
+function hasSha256(file, sha256) {
+  try {
+    return sha256File(file) === sha256;
+  } catch (_) {
+    return false;
+  }
+}
+
+// checksums.json is written by the release from the files it built.
+function expectedSha256(binaryName) {
+  const { version } = require("../package.json");
+  const file = path.join(__dirname, "..", "checksums.json");
+  if (!fs.existsSync(file)) {
+    throw new Error("This package has no checksums.json. Only a released package can download the binary.");
+  }
+  const checksums = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (checksums.version !== version) {
+    throw new Error(`checksums.json is for version ${checksums.version}, not ${version}.`);
+  }
+  const sha256 = checksums.files && checksums.files[binaryName];
+  if (!/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error(`checksums.json has no SHA-256 for ${binaryName}.`);
+  }
+  return sha256;
+}
+
+function downloadFile(url, dest, get = https.get, redirects = MAX_REDIRECTS) {
   return new Promise((resolve, reject) => {
     let handleRequestError = reject;
     get(url, { headers: { "User-Agent": "gsd-browser-npm" } }, (res) => {
       if (res.statusCode === 302 || res.statusCode === 301) {
         res.resume();
-        return downloadFile(res.headers.location, dest, get).then(resolve, reject);
+        let next;
+        try {
+          next = new URL(res.headers.location, url);
+        } catch (_) {
+          return reject(new Error(`redirect without a valid address from ${url}`));
+        }
+        if (next.protocol !== "https:") {
+          return reject(new Error(`redirect from ${url} is not https`));
+        }
+        if (redirects === 0) {
+          return reject(new Error(`too many redirects downloading ${url}`));
+        }
+        return downloadFile(next.href, dest, get, redirects - 1).then(resolve, reject);
       }
       if (res.statusCode !== 200) {
         res.resume();
@@ -128,59 +151,61 @@ async function main() {
   const targetPath = path.join(binDir, targetName);
   const launcherPath = path.join(binDir, "gsd-browser");
 
-  // Check if binary already exists (e.g., bundled in package)
-  if (fs.existsSync(targetPath)) {
+  const { version } = require("../package.json");
+  const url = `https://github.com/${REPO}/releases/download/v${version}/${binaryName}`;
+  const tempPath = `${targetPath}.${process.pid}.download`;
+
+  try {
+    const sha256 = expectedSha256(binaryName);
+
+    if (hasSha256(targetPath, sha256)) {
+      if (!isWindows) {
+        fs.chmodSync(targetPath, 0o755);
+      }
+      console.log(`gsd-browser: binary already present at ${targetPath}`);
+    } else {
+      try {
+        fs.rmSync(targetPath, { force: true });
+      } catch (e) {
+        throw new Error(
+          `${targetPath} is an old program, not the file of version ${version}, ` +
+          `and it could not be removed (${e.code}). Remove it and install again.`
+        );
+      }
+      console.log(`gsd-browser: downloading ${binaryName} v${version}...`);
+      await downloadFile(url, tempPath);
+      if (sha256File(tempPath) !== sha256) {
+        throw new Error(
+          `The downloaded ${binaryName} does not match version ${version} of this package. It was removed.`
+        );
+      }
+      if (!isWindows) {
+        fs.chmodSync(tempPath, 0o755);
+      }
+      fs.renameSync(tempPath, targetPath);
+      console.log(`gsd-browser: installed ${binaryName} (${version}) to ${targetPath}`);
+    }
+
     if (fs.existsSync(launcherPath)) {
       fs.chmodSync(launcherPath, 0o755);
     }
-    console.log(`gsd-browser: binary already present at ${targetPath}`);
-    return;
-  }
-
-  // Determine version from package.json
-  const pkg = require("../package.json");
-  let version = pkg.version;
-
-  // Download from GitHub releases
-  let url = `https://github.com/${REPO}/releases/download/v${version}/${binaryName}`;
-
-  // If version is 0.1.0 or similar pre-release, try latest
-  try {
-    console.log(`gsd-browser: downloading ${binaryName} v${version}...`);
-    await downloadFile(url, targetPath);
   } catch (e) {
-    // Fall back to latest release
-    console.log(`gsd-browser: v${version} not found, trying latest release...`);
+    // Only this install's own file: another install may have placed the program.
     try {
-      const release = await fetchJSON(`https://api.github.com/repos/${REPO}/releases/latest`);
-      const asset = release.assets.find((a) => a.name === binaryName);
-      if (!asset) {
-        throw new Error(`No asset ${binaryName} in latest release`);
-      }
-      await downloadFile(asset.browser_download_url, targetPath);
-      version = release.tag_name;
-    } catch (e2) {
-      console.error(
-        `gsd-browser: failed to download binary.\n` +
-        `  ${e2.message}\n` +
-        `  You can build from a repo checkout:\n` +
-        `    git clone https://github.com/${REPO}.git\n` +
-        `    cd gsd-browser\n` +
-        `    cargo install --path cli\n` +
-        `  Or use the installer: curl -fsSL https://raw.githubusercontent.com/open-gsd/gsd-browser/main/install.sh | bash`
-      );
-      process.exit(1);
+      fs.rmSync(tempPath, { force: true });
+    } catch (_) {
+      // report the first error, not the cleanup
     }
+    console.error(
+      `gsd-browser: failed to download binary.\n` +
+      `  ${e.message}\n` +
+      `  You can build from a repo checkout:\n` +
+      `    git clone https://github.com/${REPO}.git\n` +
+      `    cd gsd-browser\n` +
+      `    cargo install --path cli`
+    );
+    process.exit(1);
   }
-
-  if (!isWindows) {
-    fs.chmodSync(targetPath, 0o755);
-  }
-  if (fs.existsSync(launcherPath)) {
-    fs.chmodSync(launcherPath, 0o755);
-  }
-
-  console.log(`gsd-browser: installed ${binaryName} (${version}) to ${targetPath}`);
 }
 
 if (require.main === module) {
@@ -190,5 +215,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { downloadFile, ensureDir };
+module.exports = { PLATFORM_MAP, downloadFile, ensureDir, expectedSha256, sha256File };
 

@@ -28,7 +28,7 @@
   "scripts": {
     "build": "node scripts/build-package.js",
     "postinstall": "node scripts/postinstall.js",
-    "prepublishOnly": "npm test && npm run build",
+    "prepublishOnly": "node scripts/checksums.js verify && npm test && npm run build",
     "smoke": "node bin/gsd-browser --version",
     "test": "node scripts/test-package.js",
     "verify:release-tag": "node scripts/verify-release-tag.js"
@@ -52,6 +52,7 @@
   "files": [
     "bin/",
     "scripts/",
+    "checksums.json",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",

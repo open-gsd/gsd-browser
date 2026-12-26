@@ -49,7 +49,7 @@ jobs:
       - name: Resolve release tag
         id: release_ref
         env:
-          RAW_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          RAW_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
           VERSION_BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.version_bump || 'patch' }}
           RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -61,7 +61,7 @@ jobs:
             tag="v${version}"
 
             if git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/${tag}" >/dev/null; then
-              echo "::error::Auto tag '${tag}' already exists. Pass an explicit tag if you meant to rebuild an existing release."
+              echo "::error::Auto tag '${tag}' already exists. Re-run the failed jobs of the run that built it, or release a new version."
               exit 1
             fi
 
@@ -300,6 +300,8 @@ jobs:
         with:
           tag_name: ${{ needs.release_input.outputs.tag_name }}
           generate_release_notes: true
+          # A released file never changes: the npm package carries its hash.
+          overwrite_files: false
           files: |
             artifacts/gsd-browser-darwin-arm64/gsd-browser-darwin-arm64
             artifacts/gsd-browser-darwin-x64/gsd-browser-darwin-x64
