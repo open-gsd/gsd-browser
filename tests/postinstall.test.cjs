@@ -19,7 +19,7 @@ async function downloadInChild(t, route, expectedOutput) {
   const payload = 'hello gsd-browser';
   const server = http.createServer((req, res) => {
     if (req.url === '/redirect') {
-      res.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/binary` });
+      res.writeHead(302, { Location: `https://127.0.0.1:${server.address().port}/binary` });
       return res.end('Redirecting');
     }
     if (req.url === '/unavailable') {
@@ -44,7 +44,7 @@ async function downloadInChild(t, route, expectedOutput) {
     const { downloadFile } = require(postinstall);
     const agent = new http.Agent({ keepAlive: true });
     downloadFile(url, dest, (url, options, callback) => {
-      return http.get(url, { ...options, agent }, callback);
+      return http.get(url.replace('https:', 'http:'), { ...options, agent }, callback);
     }).then(
       () => console.log('downloaded'),
       (error) => console.log(error.message),

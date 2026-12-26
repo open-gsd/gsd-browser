@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The npm package carries the SHA-256 of every platform file. The release writes the hashes from the files it built and compares them with the release page before publishing.
+- npm `postinstall` installs the file of its own version when the SHA-256 matches, and stops with an error otherwise. Redirects are followed to https addresses.
+- The npm publish workflow waits up to 15 minutes for npm to show a new version.
+
 ### Fixed
 
 - Released npm postinstall redirect and error responses so open connections no longer delay exit.

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 "use strict";
 
+const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
 const packageRoot = path.resolve(__dirname, "..");
 const pkg = require(path.join(packageRoot, "package.json"));
+const { PLATFORM_MAP, expectedSha256 } = require("./postinstall.js");
 const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
 
 function fail(message) {
@@ -69,6 +71,21 @@ const nativeBinaries = [...files].filter((file) =>
 
 if (nativeBinaries.length > 0) {
   fail(`package tarball must not include local native binaries: ${nativeBinaries.join(", ")}`);
+}
+
+if (fs.existsSync(path.join(packageRoot, "checksums.json"))) {
+  if (!files.has("checksums.json")) {
+    fail("package tarball is missing checksums.json");
+  }
+  for (const name of Object.values(PLATFORM_MAP)) {
+    try {
+      console.log(`${expectedSha256(name)}  ${name}`);
+    } catch (error) {
+      fail(error.message);
+    }
+  }
+} else {
+  console.log("gsd-browser npm build: no checksums.json; the release adds it before publishing");
 }
 
 console.log(
